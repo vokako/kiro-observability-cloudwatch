@@ -2,7 +2,8 @@
 
 [English](README.md)
 
-一个 CloudFormation 堆栈，把 Kiro Enterprise 的用量数据送进 Amazon CloudWatch，并附带一个现成的看板：
+一个 CloudFormation 堆栈（也提供同样功能的 Terraform 模块），把 Kiro Enterprise 的用量数据送进 Amazon CloudWatch，
+并附带一个现成的看板。订阅模式和 [credit pooling](https://kiro.dev/docs/enterprise/credit-pooling/) 模式的 profile 都适用：
 
 - **实时事件**（每次 LLM 请求、每次工具调用各一条）写入 CloudWatch Logs 日志组。
 - **每日指标**（`kiro.daily.*`，和 CSV 日报是同一份日总量）写入 CloudWatch OTLP 指标。
@@ -61,7 +62,7 @@ flowchart LR
 | 日志组 `/kiro/otel-events` 和日志流 `events` | 接收实时事件；开启 bearer token 认证；保留 30 天；删除堆栈时保留 |
 | 两个 IAM 用户（名字由 CloudFormation 生成） | 每把 API key 一个只写身份（日志用户只能写这个日志组） |
 | 密钥 `<NamePrefix>/events`、`<NamePrefix>/metrics` | Kiro 读取的内容：地址和 API key。资源策略只允许 Kiro 读 |
-| Lambda `KeyFunction` 和两个轮换计划 | 创建 API key，每 30 天轮换一次 |
+| Lambda `KeyFunction` 和两个轮换计划 | 创建 API key，每 30 天轮换一次；打开日志组的 bearer token 认证并创建日志流 |
 | Lambda `KiroPolicyFunction` | 把 7 个导出设置合并进 Kiro Controls 策略，检查后发布 |
 | 看板 `Kiro-Usage-<地区>` 和 5 条保存的 Logs Insights 查询 | 查看数据 |
 
@@ -70,6 +71,8 @@ flowchart LR
 - Kiro Enterprise，已使用 **Controls**（Kiro Enterprise Management），profile 在 **美东（弗吉尼亚北部）** 或 **欧洲（法兰克福）**。实时事件只支持这两个地区。
 - 部署到 **Kiro profile 所在的同一个 AWS 账号和地区**。两个地区都有 profile 时，每个地区各部署一个堆栈。
 - 有权限创建 IAM 用户和角色、KMS 密钥、密钥、Lambda 和 CloudWatch 资源（`CAPABILITY_NAMED_IAM`），并能发布 Kiro Controls 策略。
+- 由堆栈配置策略时（默认如此），profile 上需要已经分配了一个 Controls 策略。新建的 profile 可能还没有策略：请先在 Kiro 控制台的
+  **Controls** 里创建并分配一个策略，或者用 `ConfigureKiroPolicy=false` 部署。
 - 客户端：每日指标和 LLM 请求事件所有客户端都有。工具调用事件需要 Kiro CLI 3.0.0 以上或最新的 Kiro IDE；升级后要重启所有 IDE 窗口和 `kiro-cli` 进程。
 
 ## 部署
@@ -90,13 +93,40 @@ REGION=us-east-1 ./scripts/deploy.sh ConfigureKiroPolicy=false
 REGION=us-east-1 ./scripts/deploy.sh CreateLogGroup=false LogGroupName=/my/existing/group
 ```
 
+`deploy.sh` 在部署前会先检查最常导致首次部署失败的几项。发现问题时会停下，并给出处理方法：
+
+| 检查项 | 做法 |
+|---|---|
+| 地区和凭证 | 地区不是 `us-east-1` 或 `eu-central-1`，或者 AWS CLI 没有凭证时停止 |
+| 首次创建失败 | 删除停在 `ROLLBACK_COMPLETE` 的堆栈（其中没有资源），让下一次创建可以进行 |
+| 名称冲突 | 密钥或 KMS 别名已经存在，或者同名密钥正在等待删除时停止，并打印释放名称的命令 |
+| 保留下来的日志组 | 以前的堆栈留下的日志组会被直接复用（`CreateLogGroup=false`），不会因此失败 |
+| Kiro Controls 策略 | 列出所有策略，没有策略或有多个策略分配给 profile 时停止 |
+
+设置 `SKIP_PREFLIGHT=1` 可以跳过这些检查。脚本可以在 macOS 自带的 bash 上运行。
+
+**Terraform：** [`terraform/`](terraform/) 目录用同样的 Lambda 代码创建同样的资源，需要 Terraform 1.5 以上和 AWS provider 6.0 以上。
+
+```bash
+cd terraform
+export AWS_REGION=us-east-1
+cp terraform.tfvars.example terraform.tfvars   # 可选：修改设置
+terraform init
+terraform apply
+terraform output dashboard_url
+```
+
+变量和 CloudFormation 参数一一对应（`configure_kiro_policy`、`kiro_policy_id`、`create_log_group` 等）。和堆栈的区别：
+IAM 用户、角色和函数使用固定名称（`<name_prefix>-<地区>-...`）；`terraform destroy` 删除密钥时不保留恢复期，所以同名可以立刻再用；
+日志组会保留（`skip_destroy`）。请妥善保存 Terraform state，其中不含 API key。
+
 ### 参数
 
 | 参数 | 默认值 | 含义 |
 |---|---|---|
 | `NamePrefix` | `kiro-otel` | KMS 别名和密钥名的前缀 |
 | `DashboardName` | 空 = `Kiro-Usage-<地区>` | 看板名（看板是全局的，所以带上地区），也是保存查询所在的文件夹名 |
-| `CreateLogGroup` | `true` | `false` = 用已有的日志组（必须已开 bearer token 认证并有日志流） |
+| `CreateLogGroup` | `true` | `false` = 用已有的日志组。堆栈会打开它的 bearer token 认证，日志流不存在时会创建 |
 | `LogGroupName` / `LogStreamName` | `/kiro/otel-events` / `events` | 实时事件写到哪里 |
 | `RetentionInDays` | `30` | 日志保留天数 |
 | `ConfigureKiroPolicy` | `true` | `false` = 用输出 `KglSettings` 自己去 Controls 里加 |
@@ -137,6 +167,21 @@ settings:
 - 撤销发布：Kiro 控制台 → Controls → Actions → Revision history，或用
   `aws kiro-em restore-enterprise-management-resource`（见 [API 参考](https://kiro.dev/docs/enterprise/enterprise-management/api/)）。
 
+## Credit pooling
+
+使用 credit pooling 的 profile 不需要其他设置：导出的 7 个设置项相同，堆栈查找策略的方式也相同。变化在数据上，看板按下表读取：
+
+| 数据 | 订阅模式 | Credit pooling |
+|---|---|---|
+| `kiro.subscription.tier` | `PRO`、`PRO_PLUS`、`PRO_MAX` 或 `POWER` | `POOLING` |
+| `kiro.usage.limit` | 用户所在档位的额度 | 用户自己的额度；用户没有单独额度、直接使用共享池时为 `999999` |
+| `kiro.credits.overage` | 超出档位额度的 credit | 账号开启超额时，超出包含额度的 credit |
+
+- **Credits by plan** 按档位显示 credit、超额和用户数，混用两种模式或正在迁移的 profile 也能看清楚。
+- **Users at 80% of their own limit or more** 按 Kiro 文档的建议排除了 `999999`。把看板时间范围设为本月，这个图表示的就是本计费周期。
+- **Daily credits by plan** 用每日指标显示同样的拆分。
+- 导出数据中没有共享池余额、购买记录和 seat 数。这些信息在 Kiro 控制台的 **Pool and Access Management** 和看板的 **Credit sharing** 页里。
+
 ## 验证
 
 1. 在 Kiro IDE 或 CLI 里发一次请求。
@@ -157,12 +202,13 @@ Kiro 发送失败时不会通知你，也不会补发导出打开之前的数据
 |---|---|
 | 总览 | credit、超额、请求数、活跃用户、会话数、工具调用数（按所选时间范围） |
 | 用户 | 每人用量（档位、额度），每人每天 credit |
+| 档位和额度 | 各档位的 credit，达到自身额度 80% 的用户，每天的 credit 和超额 |
 | 模型和客户端 | 各模型 credit，各模型 p50/p95 响应时间和被截断的回答，客户端和版本 |
 | 趋势 | 每小时 credit，每小时请求数（按客户端） |
 | 会话 | 最贵的会话，Agent 模式和子代理，按请求数分布的会话 |
 | 工具 | 按工具、类型和结果统计的调用；MCP 服务器和错误 |
-| 明细 | 最近 100 条请求 |
-| 每日指标 | 最近一天的数字；每天按人、按模型的 credit；按客户端的消息；平均响应时间；客户端版本；Top 工具 |
+| 明细 | 最近 100 条请求，含档位 |
+| 每日指标 | 最近一天的数字；每天按人、按模型、按档位的 credit；按客户端的消息；平均响应时间；客户端版本；Top 工具 |
 
 每日指标的图都按一天一个窗口来算，因为 CloudWatch 会把 PromQL 的时间范围也算进 31 天的查询上限。
 
@@ -201,9 +247,10 @@ Kiro 每次发送都会重新读密钥，不做缓存。想马上轮换：
 
 ## 更新和删除
 
-- 更新：再运行一次 `./scripts/deploy.sh`，或用新模板更新堆栈。
+- 更新：再运行一次 `./scripts/deploy.sh`，或用新模板更新堆栈。使用 Terraform 时运行 `terraform apply`。
 - 删除：`aws cloudformation delete-stack --stack-name kiro-observability`。在 `KiroOnDelete=disable` 时，堆栈会先在 Kiro 策略里关掉两个导出，
   再删除 API key、用户、密钥、函数和看板。日志组和其中的数据会保留。KMS 密钥会进入计划删除。
+  使用 Terraform 时，`terraform destroy` 按同样的顺序做同样的事。
 
 ## 安全说明
 
@@ -223,6 +270,9 @@ OTLP 指标序列（每个用户和每个细分值各一条）、看板运行的
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `KiroPolicy` 失败："unpublished draft changes" | Controls 里有人留了草稿 | 先发布或丢弃它，或设 `AllowExistingDraft=true` |
+| "No Controls policy is assigned" | 新 profile 还没有策略 | 在 Controls 里创建并分配一个策略，或设 `ConfigureKiroPolicy=false` |
+| "secret ... is scheduled for deletion" | 同名密钥删除时设置了恢复期，恢复期还没结束 | 运行 `deploy.sh` 打印的 `restore-secret` 或 `delete-secret --force-delete-without-recovery` 命令 |
+| "the policy kept changing while it was being updated" | 更新期间有人连续 4 次保存了草稿 | 重新部署一次 |
 | `KiroPolicy` 失败："N policies assigned to a profile" | 有多个 profile | 设 `KiroPolicyId` 或 `KiroProfileId` |
 | `KiroPolicy` 失败：`when` 规则检查出错 | 策略用了用户或用户组条件 | 设 `KiroIdentityStoreId` 和 `KiroProfileId` |
 | 堆栈成功但没有事件 | 策略还没生效，或没有人在用 | 等约 5 分钟，再发一次 Kiro 请求 |
@@ -236,15 +286,26 @@ OTLP 指标序列（每个用户和每个细分值各一条）、看板运行的
 
 ```bash
 python3 src/build_template.py template > template/kiro-observability.yaml
-python3 -m unittest discover -s tests      # 需要 PyYAML
+python3 src/build_template.py terraform    # 为 Terraform 模块生成 terraform/generated/
+python3 -m unittest discover -s tests      # 需要 PyYAML；装了 terraform 时会运行 terraform validate
 ```
 
-测试会检查：提交的模板是最新的；模板小于 51,200 字节的内联上限；看板和 Lambda 代码能解析；PromQL 窗口不超过 31 天上限；
-策略合并不会动到其他内容。
+两种部署方式都使用 `src/build_template.py` 里的 Lambda 代码和看板。为了不超过内联上限，模板里的代码是压缩过的；
+`terraform/generated/` 里保留原样。
+
+Lambda 函数的写法是为了让部署不会因为临时问题失败。调用 Kiro Enterprise Management 时，遇到限流和服务端错误会重试。
+遇到 `ConflictException`（有人同时保存了策略草稿）时，会重新读取、合并和发布。IAM 用户刚创建、还没生效时，创建 API key 会重试。
+自定义资源一定会回复 CloudFormation，函数快要超时时也会回复，所以堆栈不会一直等到服务超时。
+
+测试会检查：提交的模板和 Terraform 文件是最新的；模板小于 51,200 字节的内联上限；看板和 Lambda 代码能解析，图表之间不重叠；
+PromQL 窗口不超过 31 天上限；策略合并不会动到其他内容；以及重试、冲突处理和策略选择的逻辑。
 
 ## 参考
 
-- Kiro：[Monitor per-user activity](https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/)、
+- Kiro：[Credit pooling](https://kiro.dev/docs/enterprise/credit-pooling/)、
+  [Understanding events](https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/understanding-events/)、
+  [Enterprise Management API](https://kiro.dev/docs/enterprise/enterprise-management/api/)、
+  [Monitor per-user activity](https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/)、
   [Real-time events](https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/real-time-events/)、
   [OpenTelemetry metrics](https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/opentelemetry/)、
   [Prepare credentials](https://kiro.dev/docs/enterprise/monitor-and-track/user-activity/prepare-credentials/)、

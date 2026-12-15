@@ -3,6 +3,7 @@
 
     python3 src/build_template.py template    > template/kiro-observability.yaml
     python3 src/build_template.py dashboard <region> <log-group>    # dashboard body JSON only
+    python3 src/build_template.py terraform                         # writes terraform/generated/*
 
 The template is generated so that the dashboard JSON and the inline Lambda code stay valid
 and readable here instead of being hand-escaped inside YAML.
@@ -30,109 +31,139 @@ T = 'filter eventName = "kiro.tool.call"'
 
 
 # ----------------------------------------------------------------------------------- dashboard
+POOL = 999999  # kiro.usage.limit of a credit-pooling user who has no individual limit
+NEAR_LIMIT = [M, "stats sum(attributes.kiro.credits.used) as credits, max(attributes.kiro.usage.limit) as usage_limit, "
+                 "sum(attributes.kiro.credits.used) * 100 / max(attributes.kiro.usage.limit) as pct_of_limit "
+                 "by attributes.kiro.user.email, attributes.kiro.subscription.tier",
+              "filter usage_limit < %d and pct_of_limit >= 80" % POOL, "sort pct_of_limit desc", "limit 100"]
+BY_PLAN = [M, "stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, "
+              "count_distinct(attributes.kiro.user.id) as users, count(*) as requests by attributes.kiro.subscription.tier",
+           "sort credits desc"]
+
+
 def dashboard(region="${AWS::Region}", lg="${LogGroupResolved}"):
-    def log(title, q, view, x, y, w, h):
-        return {"type": "log", "x": x, "y": y, "width": w, "height": h,
-                "properties": {"region": region, "title": title, "view": view,
-                               "query": "SOURCE '%s' | %s" % (lg, "\n| ".join(q))}}
+    w, y = [], [0]
 
-    def prom(title, q, view, x, y, w, h):
-        return {"type": "chart", "x": x, "y": y, "width": w, "height": h,
-                "properties": {"view": view, "title": title, "region": region,
-                               "data": {"queries": [{"id": "a", "type": "cloudwatch-metrics",
-                                                     "language": "PromQL", "query": q, "step": 86400}]}}}
+    def row(h, *cells):  # cells: (width, widget builder); widths add up to 24
+        x = 0
+        for width, make in cells:
+            w.append(dict(make(x, y[0], width, h)))
+            x += width
+        y[0] += h
 
-    def text(md, y, h):
-        return {"type": "text", "x": 0, "y": y, "width": 24, "height": h, "properties": {"markdown": md}}
+    def log(title, q, view):
+        return lambda x, yy, ww, h: {"type": "log", "x": x, "y": yy, "width": ww, "height": h,
+                                     "properties": {"region": region, "title": title, "view": view,
+                                                    "query": "SOURCE '%s' | %s" % (lg, "\n| ".join(q))}}
+
+    def prom(title, q, view):
+        return lambda x, yy, ww, h: {"type": "chart", "x": x, "y": yy, "width": ww, "height": h,
+                                     "properties": {"view": view, "title": title, "region": region,
+                                                    "data": {"queries": [{"id": "a", "type": "cloudwatch-metrics",
+                                                                          "language": "PromQL", "query": q,
+                                                                          "step": 86400}]}}}
+
+    def text(md):
+        return lambda x, yy, ww, h: {"type": "text", "x": x, "y": yy, "width": ww, "height": h,
+                                     "properties": {"markdown": md}}
 
     def day(metric):  # one day's total per series
         return 'sum_over_time({"%s"}[1d])' % metric
 
-    w = [
-        text("# Kiro usage\n"
-             "**Top: real-time events** from log group `%s`. They arrive seconds after each request, and the totals "
-             "follow the dashboard time range. **Bottom: daily metrics** `kiro.daily.*`, one point per user per day, "
-             "sent at 00:30 UTC for the previous day. Both start on the day the export was turned on; "
-             "for earlier usage, use the CSV report in Amazon S3." % lg, 0, 2),
+    row(3, (24, text(
+        "# Kiro usage\n"
+        "**Top: real-time events** from log group `%s`. They arrive seconds after each request, and the totals "
+        "follow the dashboard time range. **Bottom: daily metrics** `kiro.daily.*`, one point per user per day, "
+        "sent at 00:30 UTC for the previous day. Both start on the day the export was turned on; "
+        "for earlier usage, use the CSV report in Amazon S3.\n\n"
+        "**Plans:** `POOLING` = credit pooling; `PRO`, `PRO_PLUS`, `PRO_MAX`, `POWER` = subscriptions. "
+        "Usage limit `%d` = shared-pool user with no own limit. Pool balance: Kiro console, "
+        "Pool and Access Management." % (lg, POOL))))
 
-        log("Totals (selected time range)",
-            [M, "stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage_credits, "
-                "count(*) as requests, count_distinct(attributes.kiro.user.id) as active_users, "
-                "count_distinct(attributes.kiro.root_conversation_id) as sessions, "
-                "sum(attributes.kiro.tool_call_count) as tool_calls_requested"], "table", 0, 2, 24, 3),
+    row(3, (24, log("Totals (selected time range)",
+                    [M, "stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage_credits, "
+                        "count(*) as requests, count_distinct(attributes.kiro.user.id) as active_users, "
+                        "count_distinct(attributes.kiro.root_conversation_id) as sessions, "
+                        "sum(attributes.kiro.tool_call_count) as tool_calls_requested"], "table")))
 
-        log("Usage by user",
-            [M, "stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, "
-                "count(*) as requests, count_distinct(attributes.kiro.root_conversation_id) as sessions, "
-                "max(attributes.kiro.usage.limit) as usage_limit by attributes.kiro.user.email, attributes.kiro.subscription.tier",
-             "sort credits desc", "limit 100"], "table", 0, 5, 12, 7),
-        log("Credits per day by user",
-            [M, "stats sum(attributes.kiro.credits.used) as credits by bin(1d), attributes.kiro.user.email"],
-            "timeSeries", 12, 5, 12, 7),
+    row(7, (12, log("Usage by user",
+                    [M, "stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, "
+                        "count(*) as requests, count_distinct(attributes.kiro.root_conversation_id) as sessions, "
+                        "max(attributes.kiro.usage.limit) as usage_limit by attributes.kiro.user.email, attributes.kiro.subscription.tier",
+                     "sort credits desc", "limit 100"], "table")),
+        (12, log("Credits per day by user",
+                 [M, "stats sum(attributes.kiro.credits.used) as credits by bin(1d), attributes.kiro.user.email"],
+                 "timeSeries")))
 
-        log("Credits by model", [M, "stats sum(attributes.kiro.credits.used) as credits by attributes.kiro.model.name"],
-            "pie", 0, 12, 8, 6),
-        log("Response time by model (ms)",
-            [M, "stats count(*) as requests, pct(attributes.kiro.response.duration_ms, 50) as p50_ms, "
-                "pct(attributes.kiro.response.duration_ms, 95) as p95_ms, "
-                "sum(attributes.kiro.answer.cut_off) as cut_off by attributes.kiro.model.name",
-             "sort requests desc"], "table", 8, 12, 8, 6),
-        log("Clients and versions",
-            [M, "stats count(*) as requests, count_distinct(attributes.kiro.user.id) as users, "
-                "sum(attributes.kiro.credits.used) as credits by attributes.kiro.client.type, attributes.kiro.client.version",
-             "sort requests desc"], "table", 16, 12, 8, 6),
+    row(6, (7, log("Credits by plan", BY_PLAN, "table")),
+        (10, log("Users at 80% of their own limit or more (set the range to this month)", NEAR_LIMIT, "table")),
+        (7, log("Credits and overage per day",
+                [M, "stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage "
+                    "by bin(1d)"], "timeSeries")))
 
-        log("Credits per hour", [M, "stats sum(attributes.kiro.credits.used) as credits by bin(1h)"],
-            "timeSeries", 0, 18, 12, 6),
-        log("Requests per hour by client", [M, "stats count(*) as requests by bin(1h), attributes.kiro.client.type"],
-            "timeSeries", 12, 18, 12, 6),
+    row(6, (8, log("Credits by model", [M, "stats sum(attributes.kiro.credits.used) as credits by attributes.kiro.model.name"],
+                   "pie")),
+        (8, log("Response time by model (ms)",
+                [M, "stats count(*) as requests, pct(attributes.kiro.response.duration_ms, 50) as p50_ms, "
+                    "pct(attributes.kiro.response.duration_ms, 95) as p95_ms, "
+                    "sum(attributes.kiro.answer.cut_off) as cut_off by attributes.kiro.model.name",
+                 "sort requests desc"], "table")),
+        (8, log("Clients and versions",
+                [M, "stats count(*) as requests, count_distinct(attributes.kiro.user.id) as users, "
+                    "sum(attributes.kiro.credits.used) as credits by attributes.kiro.client.type, attributes.kiro.client.version",
+                 "sort requests desc"], "table")))
 
-        log("Most expensive sessions",
-            [M, "stats sum(attributes.kiro.credits.used) as credits, count(*) as requests, "
-                "sum(attributes.kiro.tool_call_count) as tool_calls, min(@timestamp) as started "
-                "by attributes.kiro.root_conversation_id, attributes.kiro.user.email",
-             "sort credits desc", "limit 20"], "table", 0, 24, 12, 7),
-        log("Agent mode and sub-agents",
-            [M, "stats count(*) as requests, sum(attributes.kiro.credits.used) as credits "
-                "by attributes.kiro.agent_mode, attributes.kiro.request.subagent"], "table", 12, 24, 6, 7),
-        log("Sessions by number of requests",
-            [M, "stats count(*) as requests by attributes.kiro.root_conversation_id",
-             "stats count(*) as sessions by ceil(requests / 10) * 10 as requests_bucket",
-             "sort requests_bucket asc"], "bar", 18, 24, 6, 7),
+    row(6, (12, log("Credits per hour", [M, "stats sum(attributes.kiro.credits.used) as credits by bin(1h)"], "timeSeries")),
+        (12, log("Requests per hour by client", [M, "stats count(*) as requests by bin(1h), attributes.kiro.client.type"],
+                 "timeSeries")))
 
-        log("Tool calls (reported by the client)",
-            [T, "stats count(*) as calls, avg(attributes.kiro.tool.duration_ms) as avg_ms "
-                "by attributes.kiro.tool.name, attributes.kiro.tool.kind, attributes.kiro.tool.outcome",
-             "sort calls desc", "limit 50"], "table", 0, 31, 12, 6),
-        log("MCP servers and errors",
-            [T, "filter attributes.kiro.tool.kind = 'MCP' or ispresent(attributes.kiro.error.type)",
-             "stats count(*) as calls by attributes.kiro.mcp.server, attributes.kiro.tool.outcome, attributes.kiro.error.type",
-             "sort calls desc"], "table", 12, 31, 12, 6),
+    row(7, (12, log("Most expensive sessions",
+                    [M, "stats sum(attributes.kiro.credits.used) as credits, count(*) as requests, "
+                        "sum(attributes.kiro.tool_call_count) as tool_calls, min(@timestamp) as started "
+                        "by attributes.kiro.root_conversation_id, attributes.kiro.user.email",
+                     "sort credits desc", "limit 20"], "table")),
+        (6, log("Agent mode and sub-agents",
+                [M, "stats count(*) as requests, sum(attributes.kiro.credits.used) as credits "
+                    "by attributes.kiro.agent_mode, attributes.kiro.request.subagent"], "table")),
+        (6, log("Sessions by number of requests",
+                [M, "stats count(*) as requests by attributes.kiro.root_conversation_id",
+                 "stats count(*) as sessions by ceil(requests / 10) * 10 as requests_bucket",
+                 "sort requests_bucket asc"], "bar")))
 
-        log("Latest requests",
-            [M, "fields @timestamp, attributes.kiro.user.email as user, attributes.kiro.model.name as model, "
-                "attributes.kiro.client.type as client, attributes.kiro.agent_mode as mode, "
-                "attributes.kiro.credits.used as credits, attributes.kiro.response.duration_ms as ms, "
-                "attributes.kiro.tool_call_count as tools",
-             "sort @timestamp desc", "limit 100"], "table", 0, 37, 24, 6),
+    row(6, (12, log("Tool calls (reported by the client)",
+                    [T, "stats count(*) as calls, avg(attributes.kiro.tool.duration_ms) as avg_ms "
+                        "by attributes.kiro.tool.name, attributes.kiro.tool.kind, attributes.kiro.tool.outcome",
+                     "sort calls desc", "limit 50"], "table")),
+        (12, log("MCP servers and errors",
+                 [T, "filter attributes.kiro.tool.kind = 'MCP' or ispresent(attributes.kiro.error.type)",
+                  "stats count(*) as calls by attributes.kiro.mcp.server, attributes.kiro.tool.outcome, attributes.kiro.error.type",
+                  "sort calls desc"], "table")))
 
-        text("## Daily metrics (PromQL)\nEach point is one day's total, the same data as the CSV report.", 43, 1),
-        prom("Credits, latest day", "sum(%s)" % day("kiro.daily.credits"), "number", 0, 44, 4, 4),
-        prom("Overage credits, latest day", "sum(%s)" % day("kiro.daily.overage_credits"), "number", 4, 44, 4, 4),
-        prom("Messages, latest day", "sum(%s)" % day("kiro.daily.messages"), "number", 8, 44, 4, 4),
-        prom("Conversations, latest day", "sum(%s)" % day("kiro.daily.conversations"), "number", 12, 44, 4, 4),
-        prom("Active users, latest day", 'count(sum by ("kiro.user.id") (%s))' % day("kiro.daily.credits"), "number", 16, 44, 4, 4),
-        prom("Requests with tools, latest day", "sum(%s)" % day("kiro.daily.requests_with_tools"), "number", 20, 44, 4, 4),
-        prom("Daily credits by user", 'sum by ("kiro.user.email") (%s)' % day("kiro.daily.credits"), "column", 0, 48, 12, 6),
-        prom("Daily credits by model", 'sum by ("kiro.model.name") (%s)' % day("kiro.daily.model_credits"), "column", 12, 48, 12, 6),
-        prom("Daily messages by client", 'sum by ("kiro.client.type") (%s)' % day("kiro.daily.messages"), "column", 0, 54, 8, 6),
-        prom("Average response time by user (ms)",
-             'avg by ("kiro.user.email") (avg_over_time({"kiro.daily.avg_response_ms"}[1d]))', "line", 8, 54, 8, 6),
-        prom("Client versions in use (users)",
-             'count by ("kiro.client.version") (max_over_time({"kiro.daily.client_version_seen"}[1d]))', "column", 16, 54, 8, 6),
-        prom("Top 10 tools per day (requested by the model)",
-             'topk(10, sum by ("kiro.tool.name") (%s))' % day("kiro.daily.tool_calls"), "column", 0, 60, 24, 6),
-    ]
+    row(6, (24, log("Latest requests",
+                    [M, "fields @timestamp, attributes.kiro.user.email as user, attributes.kiro.model.name as model, "
+                        "attributes.kiro.client.type as client, attributes.kiro.agent_mode as mode, "
+                        "attributes.kiro.subscription.tier as plan, "
+                        "attributes.kiro.credits.used as credits, attributes.kiro.response.duration_ms as ms, "
+                        "attributes.kiro.tool_call_count as tools",
+                     "sort @timestamp desc", "limit 100"], "table")))
+
+    row(1, (24, text("## Daily metrics (PromQL)\nEach point is one day's total, the same data as the CSV report.")))
+    row(4, (4, prom("Credits, latest day", "sum(%s)" % day("kiro.daily.credits"), "number")),
+        (4, prom("Overage credits, latest day", "sum(%s)" % day("kiro.daily.overage_credits"), "number")),
+        (4, prom("Messages, latest day", "sum(%s)" % day("kiro.daily.messages"), "number")),
+        (4, prom("Conversations, latest day", "sum(%s)" % day("kiro.daily.conversations"), "number")),
+        (4, prom("Active users, latest day", 'count(sum by ("kiro.user.id") (%s))' % day("kiro.daily.credits"), "number")),
+        (4, prom("Requests with tools, latest day", "sum(%s)" % day("kiro.daily.requests_with_tools"), "number")))
+    row(6, (12, prom("Daily credits by user", 'sum by ("kiro.user.email") (%s)' % day("kiro.daily.credits"), "column")),
+        (12, prom("Daily credits by model", 'sum by ("kiro.model.name") (%s)' % day("kiro.daily.model_credits"), "column")))
+    row(6, (8, prom("Daily credits by plan", 'sum by ("kiro.subscription.tier") (%s)' % day("kiro.daily.credits"), "column")),
+        (8, prom("Daily messages by client", 'sum by ("kiro.client.type") (%s)' % day("kiro.daily.messages"), "column")),
+        (8, prom("Average response time by user (ms)",
+                 'avg by ("kiro.user.email") (avg_over_time({"kiro.daily.avg_response_ms"}[1d]))', "line")))
+    row(6, (8, prom("Client versions in use (users)",
+                    'count by ("kiro.client.version") (max_over_time({"kiro.daily.client_version_seen"}[1d]))', "column")),
+        (16, prom("Top 10 tools per day (requested by the model)",
+                  'topk(10, sum by ("kiro.tool.name") (%s))' % day("kiro.daily.tool_calls"), "column")))
     return {"start": "-P30D", "periodOverride": "inherit", "widgets": w}
 
 
@@ -140,6 +171,8 @@ QUERIES = [
     ("Credits by user", [M, "stats sum(attributes.kiro.credits.used) as credits, count(*) as requests by attributes.kiro.user.email",
                          "sort credits desc"]),
     ("Credits by model", [M, "stats sum(attributes.kiro.credits.used) as credits by attributes.kiro.model.name"]),
+    ("Credits by plan", BY_PLAN),
+    ("Users near their limit", NEAR_LIMIT),
     ("Top sessions", [M, "stats sum(attributes.kiro.credits.used) as credits, count(*) as requests "
                          "by attributes.kiro.root_conversation_id, attributes.kiro.user.email", "sort credits desc", "limit 20"]),
     ("Tool calls by outcome", [T, "stats count(*) as calls by attributes.kiro.tool.name, attributes.kiro.tool.outcome",
@@ -149,18 +182,37 @@ QUERIES = [
 ]
 
 # ------------------------------------------------------------------- Lambda: API keys + rotation
-# One function serves two callers:
+# One function serves three callers:
 #  - Secrets Manager rotation (event has "Step"): createSecret / setSecret / testSecret / finishSecret.
-#  - CloudFormation custom resource KeyCleanup (event has "RequestType"): on Delete, removes every API key
-#    of the two ingest users so CloudFormation can delete the users.
+#  - CloudFormation custom resources (event has "RequestType"):
+#      Custom::KeyCleanup on Delete removes every API key of the two ingest users, so the users can be deleted.
+#      Custom::LogGroupSetup on Create/Update turns on bearer token authentication and creates the log stream
+#      (used for an existing log group, and by Terraform for every log group).
+#  - Terraform aws_lambda_invocation with lifecycle_scope CRUD (event has "tf"): the same two operations,
+#    named by "op". Errors are raised, so Terraform shows them.
 # The key is never logged or returned.
 KEY_LAMBDA = r'''
-import json, os, time, urllib.request, urllib.error, boto3
+import json, os, threading, time, urllib.request, urllib.error, boto3
 iam = boto3.client("iam")
 sm = boto3.client("secretsmanager")
+logs = boto3.client("logs")
 CFG = json.loads(os.environ["CFG"])          # {secret ARN: {user, service, endpoint, path, headers}}
 LIFETIME = int(os.environ["KEY_LIFETIME_DAYS"])
 CUR, PEND = "kiro-otel:current-credential", "kiro-otel:pending-credential"
+RETRY = ("Throttling", "ThrottlingException", "TooManyRequestsException", "ServiceFailure",
+         "ServiceUnavailable", "InternalFailure", "NoSuchEntity", "ConcurrentModification")
+
+
+def retry(fn, *a, **k):
+    """IAM is eventually consistent: a user created seconds ago can be NoSuchEntity for a while."""
+    for i in range(8):
+        try:
+            return fn(*a, **k)
+        except Exception as e:
+            code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+            if code not in RETRY or i == 7:
+                raise
+            time.sleep(min(2 ** i, 20))
 
 
 def conf(sid):
@@ -171,7 +223,7 @@ def conf(sid):
 
 
 def keys(c):
-    r = iam.list_service_specific_credentials(UserName=c["user"], ServiceName=c["service"])
+    r = retry(iam.list_service_specific_credentials, UserName=c["user"], ServiceName=c["service"])
     return sorted(r.get("ServiceSpecificCredentials", []), key=lambda k: k["CreateDate"])
 
 
@@ -193,9 +245,9 @@ def create(sid, token):
         keep = keep if keep in ids else ids[-1]
         for i in ids:
             if i != keep:
-                iam.delete_service_specific_credential(UserName=c["user"], ServiceSpecificCredentialId=i)
-    k = iam.create_service_specific_credential(UserName=c["user"], ServiceName=c["service"],
-                                               CredentialAgeDays=LIFETIME)["ServiceSpecificCredential"]
+                retry(iam.delete_service_specific_credential, UserName=c["user"], ServiceSpecificCredentialId=i)
+    k = retry(iam.create_service_specific_credential, UserName=c["user"], ServiceName=c["service"],
+              CredentialAgeDays=LIFETIME)["ServiceSpecificCredential"]
     value = {"OTEL_EXPORTER_OTLP_ENDPOINT": c["endpoint"],
              "OTEL_EXPORTER_OTLP_HEADERS": c["headers"].replace("__TOKEN__", k["ServiceCredentialSecret"])}
     sm.put_secret_value(SecretId=sid, ClientRequestToken=token, SecretString=json.dumps(value),
@@ -212,13 +264,15 @@ def test(sid, token):
     url = v["OTEL_EXPORTER_OTLP_ENDPOINT"].rstrip("/")
     url = url if url.endswith(c["path"]) else url + c["path"]
     err = None
-    for _ in range(12):  # a new key can take a few seconds to work
+    for _ in range(24):  # a new key can take a while to work
         try:
-            if urllib.request.urlopen(urllib.request.Request(url, data=body, headers=h, method="POST"),
-                                      timeout=15).status == 200:
+            if 200 <= urllib.request.urlopen(urllib.request.Request(url, data=body, headers=h, method="POST"),
+                                             timeout=15).status < 300:
                 return
         except urllib.error.HTTPError as e:
-            err = "HTTP %s" % e.code
+            err = "HTTP %s %s" % (e.code, e.read()[:200].decode("utf-8", "replace"))
+        except Exception as e:  # timeout, DNS, connection reset
+            err = type(e).__name__
         time.sleep(5)
     raise Exception("new key was not accepted by %s: %s" % (url, err))
 
@@ -235,12 +289,78 @@ def finish(sid, token):
     # The previous key is kept until the next rotation, so requests signed with it still succeed.
 
 
-def send(ev, cx, status, reason=""):
-    b = json.dumps({"Status": status, "PhysicalResourceId": ev.get("PhysicalResourceId", "key-cleanup"),
-                    "Reason": reason or cx.log_stream_name, "StackId": ev["StackId"],
-                    "RequestId": ev["RequestId"], "LogicalResourceId": ev["LogicalResourceId"], "Data": {}}).encode()
-    urllib.request.urlopen(urllib.request.Request(ev["ResponseURL"], data=b, method="PUT",
-                                                  headers={"Content-Type": ""}), timeout=30)
+def cleanup():
+    for c in CFG.values():
+        try:
+            ks = keys(c)
+        except iam.exceptions.NoSuchEntityException:
+            continue
+        for k in ks:
+            try:
+                iam.delete_service_specific_credential(UserName=c["user"],
+                                                       ServiceSpecificCredentialId=k["ServiceSpecificCredentialId"])
+            except iam.exceptions.NoSuchEntityException:
+                pass
+
+
+def bearer_on(group):
+    if hasattr(logs, "put_bearer_token_authentication"):
+        return logs.put_bearer_token_authentication(logGroupIdentifier=group, bearerTokenAuthenticationEnabled=True)
+    # The runtime's boto3 predates the operation: send it signed by hand.
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    r = logs.meta.region_name
+    url = "https://logs.%s.amazonaws.com/" % r
+    d = json.dumps({"logGroupIdentifier": group, "bearerTokenAuthenticationEnabled": True}).encode()
+    q = AWSRequest("POST", url, data=d, headers={"Content-Type": "application/x-amz-json-1.1",
+                                                 "X-Amz-Target": "Logs_20140328.PutBearerTokenAuthentication"})
+    SigV4Auth(boto3.Session().get_credentials().get_frozen_credentials(), "logs", r).add_auth(q)
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, data=d, headers=dict(q.headers), method="POST"), timeout=30)
+    except urllib.error.HTTPError as e:
+        t = e.read().decode("utf-8", "replace")[:300]
+        if "ResourceNotFound" in t:
+            raise logs.exceptions.ResourceNotFoundException({"Error": {"Code": "ResourceNotFoundException",
+                                                                       "Message": t}}, "PutBearerTokenAuthentication")
+        raise Exception("PutBearerTokenAuthentication HTTP %s: %s" % (e.code, t))
+
+
+def setup(group, stream):
+    """Bearer token authentication and the stream, for a log group the stack did not create. Idempotent."""
+    for i in range(10):  # a log group created moments ago may not be visible yet
+        try:
+            bearer_on(group)
+            break
+        except logs.exceptions.ResourceNotFoundException:
+            if i == 9:
+                raise Exception("log group %s does not exist" % group)
+            time.sleep(3)
+    try:
+        logs.create_log_stream(logGroupName=group, logStreamName=stream)
+    except logs.exceptions.ResourceAlreadyExistsException:
+        pass
+
+
+def send(ev, cx, status, reason="", data=None):
+    b = json.dumps({"Status": status, "PhysicalResourceId": ev.get("PhysicalResourceId", ev["LogicalResourceId"]),
+                    "Reason": (reason or cx.log_stream_name)[:500], "StackId": ev["StackId"],
+                    "RequestId": ev["RequestId"], "LogicalResourceId": ev["LogicalResourceId"],
+                    "Data": data or {}}).encode()
+    for i in range(5):
+        try:
+            urllib.request.urlopen(urllib.request.Request(ev["ResponseURL"], data=b, method="PUT",
+                                                          headers={"Content-Type": ""}), timeout=30)
+            return
+        except Exception as e:
+            print("response not sent, retrying:", e)
+            time.sleep(2 ** i)
+
+
+def run(op, action, p):
+    if op == "cleanup" and action == "delete":
+        cleanup()
+    elif op == "setup" and action != "delete":
+        setup(p["LogGroupName"], p["LogStreamName"])
 
 
 def handler(ev, cx):
@@ -249,36 +369,66 @@ def handler(ev, cx):
         print("rotation", step, sid)
         {"createSecret": create, "testSecret": test, "finishSecret": finish}.get(step, lambda s, t: None)(sid, token)
         return
-    try:  # CloudFormation custom resource
-        if ev["RequestType"] == "Delete" and ev["ResourceType"] == "Custom::KeyCleanup":
-            for c in CFG.values():
-                for k in keys(c):
-                    iam.delete_service_specific_credential(UserName=c["user"],
-                                                           ServiceSpecificCredentialId=k["ServiceSpecificCredentialId"])
-        send(ev, cx, "SUCCESS")
+    if "tf" in ev:  # Terraform aws_lambda_invocation (lifecycle_scope = "CRUD")
+        run(ev["op"], ev["tf"]["action"], ev)
+        return {"ok": True}
+    # CloudFormation custom resource: always answer, also when the function is about to time out
+    done = threading.Event()
+    def late():
+        if not done.is_set():
+            done.set()
+            send(ev, cx, "FAILED", "timed out; see " + cx.log_stream_name)
+    t = threading.Timer(max(cx.get_remaining_time_in_millis() / 1000.0 - 10, 1), late)
+    t.daemon = True
+    t.start()
+    try:
+        op = {"Custom::KeyCleanup": "cleanup", "Custom::LogGroupSetup": "setup"}[ev["ResourceType"]]
+        run(op, ev["RequestType"].lower(), ev["ResourceProperties"])
+        status, why = "SUCCESS", ""
     except Exception as e:
         print(e)
-        send(ev, cx, "FAILED", str(e)[:500])
+        status, why = "FAILED", str(e)
+    t.cancel()
+    if not done.is_set():
+        done.set()
+        send(ev, cx, status, why)
 '''.strip("\n")
 
 # ------------------------------------------------------------------- Lambda: Kiro Controls policy
 # Merges ONLY the observability keys into the existing KGL file of the Controls policy, validates and publishes.
-# Rules, other settings, comments and YAML tags stay byte-for-byte.
+# Rules, other settings, comments and YAML tags stay byte-for-byte. Works the same for subscription and
+# credit-pooling profiles: the export settings do not depend on how the profile buys Kiro.
+# Robustness: throttling and server errors are retried with backoff; a ConflictException (someone wrote the
+# draft at the same time) restarts the read-merge-publish cycle; CloudFormation always gets an answer, also
+# just before the function times out. Called by Terraform (event has "tf"), errors are raised instead.
 KIRO_LAMBDA = r'''
-import json,os,re,time,urllib.request,urllib.error,botocore.session
+import json,os,re,threading,time,urllib.request,urllib.error,botocore.session
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 R=os.environ.get("AWS_REGION","us-east-1");EP="https://management.%s.kiro.dev/"%R
 S=re.compile(r"(?m)^settings\s*:\s*(#.*)?$")
+AGAIN=("ThrottlingException","InternalServerException","ServiceUnavailable","ServiceUnavailableException")
+class Conflict(Exception):pass
+def kind(t):
+ m=re.search(r'"__type"\s*:\s*"(?:[^"#]*#)?([A-Za-z]+)',t);n=m.group(1) if m else ""
+ return n or next((x for x in AGAIN+("ResourceNotFoundException","ConflictException","AccessDeniedException","ValidationException") if x in t),"")
 def em(op,**b):
- c=botocore.session.get_session().get_credentials().get_frozen_credentials();d=json.dumps(b).encode()
- q=AWSRequest("POST",EP,data=d,headers={"Content-Type":"application/x-amz-json-1.0","X-Amz-Target":"KiroControlPlaneQDeveloperService."+op})
- SigV4Auth(c,"q",R).add_auth(q)
- try:return json.loads(urllib.request.urlopen(urllib.request.Request(EP,data=d,headers=dict(q.headers),method="POST"),timeout=30).read() or b"{}")
- except urllib.error.HTTPError as e:
-  t=e.read().decode()[:400]
-  if "ResourceNotFound" in t:return None
-  raise Exception("%s HTTP %s: %s"%(op,e.code,t))
+ d=json.dumps(b).encode();err=""
+ for i in range(7):
+  c=botocore.session.get_session().get_credentials().get_frozen_credentials()
+  q=AWSRequest("POST",EP,data=d,headers={"Content-Type":"application/x-amz-json-1.0","X-Amz-Target":"KiroControlPlaneQDeveloperService."+op})
+  SigV4Auth(c,"q",R).add_auth(q)
+  try:return json.loads(urllib.request.urlopen(urllib.request.Request(EP,data=d,headers=dict(q.headers),method="POST"),timeout=30).read() or b"{}")
+  except urllib.error.HTTPError as e:
+   t=e.read().decode("utf-8","replace")[:400];k=kind(t)
+   if k=="ResourceNotFoundException":return None
+   if k=="ConflictException":raise Conflict("%s: %s"%(op,t))
+   if k=="AccessDeniedException":raise Exception("%s denied. The role needs q:%s. %s"%(op,op,t))
+   if k not in AGAIN and e.code<500 and e.code!=429:raise Exception("%s HTTP %s: %s"%(op,e.code,t))
+   err="HTTP %s %s"%(e.code,t)
+  except Exception as e:err=type(e).__name__+" "+str(e)[:200]
+  print("retry",op,err);time.sleep(min(2**i,30))
+ raise Exception("%s failed after retries: %s"%(op,err))
 def uq(v):
  v=v.split(" #")[0].strip();return v[1:-1] if len(v)>1 and v[0]==v[-1] and v[0] in "\"'" else v
 def merge(t,kv):
@@ -294,21 +444,25 @@ def merge(t,kv):
   if h is None:L.insert(j,m+k+": "+v);j+=1;e+=1
   elif uq(L[h].split(":",1)[1])!=uq(v):L[h]=m+k+": "+v
  return "\n".join(L)+"\n"
-def pick(p):
- if p.get("PolicyId"):return p["PolicyId"]
+def listall():
  rs,t=[],None
  while True:
-  a=em("ListEnterpriseManagementResources",**({"nextToken":t} if t else {}));rs+=a.get("resources",[]);t=a.get("nextToken")
-  if not t:break
- h=[r["resourceId"] for r in rs if any(s["scopeType"]=="PROFILE" and p.get("ProfileId","") in ("",s["scopeId"]) for s in r.get("associatedScopes",[]))]
- if len(h)!=1:raise Exception("%d policies assigned to a profile; set KiroPolicyId. Found: %s"%(len(h),[(r["resourceId"],r.get("name")) for r in rs]))
- return h[0]
-def apply(p,kv,publish=True,guard=None):
+  a=em("ListEnterpriseManagementResources",**({"nextToken":t} if t else {})) or {};rs+=a.get("resources",[]);t=a.get("nextToken")
+  if not t:return rs
+def choose(rs,profile=""):
+ h=[r for r in rs if any(s.get("scopeType")=="PROFILE" and profile in ("",s.get("scopeId")) for s in r.get("associatedScopes",[]))]
+ if len(h)==1:return h[0]["resourceId"]
+ if not h:raise Exception("No Controls policy is assigned to %s. Create and assign one in the Kiro console (Controls), "
+  "then deploy again, or set ConfigureKiroPolicy=false and add the KglSettings output by hand. Policies found: %s"
+  %("profile "+profile if profile else "a Kiro profile in "+R,[(r["resourceId"],r.get("name")) for r in rs]))
+ raise Exception("%d policies are assigned to profiles; set KiroPolicyId or KiroProfileId. Found: %s"%(len(h),[(r["resourceId"],r.get("name")) for r in h]))
+def pick(p):return p.get("PolicyId") or choose(listall(),p.get("ProfileId",""))
+def apply1(p,kv,publish,guard):
  rid=pick(p);dr=em("GetEnterpriseManagementResource",resourceId=rid,revision="DRAFT")
  dirty=bool(dr and dr.get("updatedAt"))
  if dirty and p.get("AllowExistingDraft")!="true":raise Exception("policy %s has unpublished draft changes; publish or discard them, or set AllowExistingDraft=true"%rid)
  rev="DRAFT" if dirty else "ENFORCING";path,base=None,""
- for f in em("ListEnterpriseManagementResourceFiles",resourceId=rid,revision=rev).get("files",[]):
+ for f in (em("ListEnterpriseManagementResourceFiles",resourceId=rid,revision=rev) or {}).get("files",[]):
   if f.get("type")!="kgl":continue
   c=em("GetEnterpriseManagementResourceFile",resourceId=rid,type="kgl",path=f["path"],revision=rev)["content"]
   if path is None or S.search(c):path,base=f["path"],c
@@ -326,36 +480,52 @@ def apply(p,kv,publish=True,guard=None):
   if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
   return rid,"validated"
  return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
-def ready(arns):  # wait until the first rotation has put a real key into both secrets
+def apply(p,kv,publish=True,guard=None):
+ for i in range(4):
+  try:return apply1(p,kv,publish,guard)
+  except Conflict as e:
+   if i==3:raise Exception("the policy kept changing while it was being updated: %s"%e)
+   print("conflict, reading the policy again:",e);time.sleep(3*(i+1))
+def ready(arns,left):  # wait until the first rotation has put a real key into both secrets
  s=botocore.session.get_session().create_client("secretsmanager",region_name=R)
- for _ in range(48):
+ while True:
   if all(s.describe_secret(SecretId=a).get("LastRotatedDate") for a in arns):return
+  if left()<90:raise Exception("the secrets were not rotated in time; check the KeyFunction logs")
   time.sleep(5)
- raise Exception("the secrets were not rotated within 4 minutes; check the KeyFunction logs")
+ON=lambda E,M:{"user_activity_report.enabled":"true","user_activity_report.otel_export":"true","user_activity_report.otel_secret_arn":'"%s"'%M,"user_activity_report.otel_protocol":"http/protobuf","user_activity_report.otel_temporality":"delta","realtime_event_export.enabled":"true","realtime_event_export.secret_arn":'"%s"'%E}
+OFF={"user_activity_report.otel_export":"false","realtime_event_export.enabled":"false"}
+def work(action,p,left):
+ E,M=p["EventsSecretArn"],p["MetricsSecretArn"]
+ if action=="delete":
+  if p.get("OnDelete")=="disable":
+   try:print(apply(p,OFF,guard=lambda t:E in t or M in t))
+   except Exception as e:print("delete: left the policy as is:",e)
+  return {}
+ ready([E,M],left);rid,r=apply(p,ON(E,M));print(rid,r);return {"PolicyId":rid,"Result":r}
 def send(ev,cx,st,pid,data,why=""):
- b=json.dumps({"Status":st,"PhysicalResourceId":pid,"Data":data,"Reason":why or cx.log_stream_name,"StackId":ev["StackId"],"RequestId":ev["RequestId"],"LogicalResourceId":ev["LogicalResourceId"]}).encode()
- urllib.request.urlopen(urllib.request.Request(ev["ResponseURL"],data=b,method="PUT",headers={"Content-Type":""}),timeout=30)
+ b=json.dumps({"Status":st,"PhysicalResourceId":pid,"Data":data,"Reason":(why or cx.log_stream_name)[:500],"StackId":ev["StackId"],"RequestId":ev["RequestId"],"LogicalResourceId":ev["LogicalResourceId"]}).encode()
+ for i in range(5):
+  try:return urllib.request.urlopen(urllib.request.Request(ev["ResponseURL"],data=b,method="PUT",headers={"Content-Type":""}),timeout=30)
+  except Exception as e:print("response not sent, retrying:",e);time.sleep(2**i)
 def handler(ev,cx):
- p=ev["ResourceProperties"];pid=ev.get("PhysicalResourceId","none");E,M=p["EventsSecretArn"],p["MetricsSecretArn"]
- try:
-  if ev["RequestType"]=="Delete":
-   if p.get("OnDelete")=="disable":
-    try:print(apply(p,{"user_activity_report.otel_export":"false","realtime_event_export.enabled":"false"},guard=lambda t:E in t or M in t))
-    except Exception as e:print("delete: left the policy as is:",e)
-   return send(ev,cx,"SUCCESS",pid,{})
-  ready([E,M])
-  rid,r=apply(p,{"user_activity_report.enabled":"true","user_activity_report.otel_export":"true","user_activity_report.otel_secret_arn":'"%s"'%M,"user_activity_report.otel_protocol":"http/protobuf","user_activity_report.otel_temporality":"delta","realtime_event_export.enabled":"true","realtime_event_export.secret_arn":'"%s"'%E})
-  print(rid,r);send(ev,cx,"SUCCESS",rid,{"PolicyId":rid,"Result":r})
- except Exception as e:
-  print(e);send(ev,cx,"FAILED",pid,{},str(e)[:500])
+ left=lambda:cx.get_remaining_time_in_millis()/1000.0
+ if "tf" in ev:return work(ev["tf"]["action"],ev,left)
+ p=ev["ResourceProperties"];pid=ev.get("PhysicalResourceId","none");done=threading.Event()
+ def late():
+  if not done.is_set():done.set();send(ev,cx,"FAILED",pid,{},"timed out; see "+cx.log_stream_name)
+ t=threading.Timer(max(left()-10,1),late);t.daemon=True;t.start()
+ try:d=work(ev["RequestType"].lower(),p,left);st,msg,rid="SUCCESS","",d.get("PolicyId",pid)
+ except Exception as e:print(e);st,msg,d,rid="FAILED",str(e),{},pid
+ t.cancel()
+ if not done.is_set():done.set();send(ev,cx,st,rid,d,msg)
 '''.strip("\n")
 
 # ----------------------------------------------------------------------------------- template
 TEMPLATE = r'''AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Kiro Enterprise observability on Amazon CloudWatch: the KMS key, log group, ingest users, automatically
-  rotated CloudWatch API keys, the Secrets Manager secrets that Kiro reads, a usage dashboard and saved
-  Logs Insights queries. With ConfigureKiroPolicy=true it also merges only the OpenTelemetry export
+  Kiro Enterprise observability on Amazon CloudWatch, for subscription and credit-pooling profiles: the KMS key,
+  log group, ingest users, automatically rotated CloudWatch API keys, the Secrets Manager secrets that Kiro reads,
+  a usage dashboard and saved Logs Insights queries. With ConfigureKiroPolicy=true it also merges only the OpenTelemetry export
   settings into your Kiro Controls policy and publishes it.
 
 Metadata:
@@ -382,7 +552,7 @@ Parameters:
     Type: String
     Default: "true"
     AllowedValues: ["true", "false"]
-    Description: false = use an existing log group that already has bearer token authentication and the log stream.
+    Description: false = use an existing log group. The stack turns on its bearer token authentication and creates the stream if missing.
   LogGroupName:
     Type: String
     Default: /kiro/otel-events
@@ -575,6 +745,11 @@ Resources:
                 Action: [iam:ListServiceSpecificCredentials, iam:CreateServiceSpecificCredential, iam:DeleteServiceSpecificCredential]
                 Resource: [!GetAtt LogsUser.Arn, !GetAtt MetricsUser.Arn]
               - Effect: Allow
+                Action: [logs:PutBearerTokenAuthentication, logs:CreateLogStream]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${LogGroupName}"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${LogGroupName}:*"
+              - Effect: Allow
                 Action:
                   - secretsmanager:DescribeSecret
                   - secretsmanager:GetSecretValue
@@ -591,7 +766,7 @@ Resources:
       Description: Creates and rotates the CloudWatch API keys in the Kiro secrets. Never logs a key.
       Runtime: python3.13
       Handler: index.handler
-      Timeout: 120
+      Timeout: 300
       Role: !GetAtt KeyFunctionRole.Arn
       Environment:
         Variables:
@@ -615,9 +790,17 @@ Resources:
     Properties:
       ServiceToken: !GetAtt KeyFunction.Arn
       ServiceTimeout: 300
+  # Bearer token authentication and the stream, also for an existing log group. Idempotent.
+  LogGroupSetup:
+    Type: Custom::LogGroupSetup
+    Properties:
+      ServiceToken: !GetAtt KeyFunction.Arn
+      ServiceTimeout: 300
+      LogGroupName: !If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]
+      LogStreamName: !If [MakeLogGroup, !Ref LogStream, !Ref LogStreamName]
   EventsRotation:
     Type: AWS::SecretsManager::RotationSchedule
-    DependsOn: [KeyFunctionPermission, KeyCleanup, EventsSecretPolicy]
+    DependsOn: [KeyFunctionPermission, KeyCleanup, EventsSecretPolicy, LogGroupSetup]
     Properties:
       SecretId: !Ref EventsSecret
       RotationLambdaARN: !GetAtt KeyFunction.Arn
@@ -673,7 +856,7 @@ Resources:
       Description: Merges only the Kiro OpenTelemetry export settings into the Controls policy, validates and publishes it.
       Runtime: python3.13
       Handler: index.handler
-      Timeout: 300
+      Timeout: 600
       Role: !GetAtt KiroPolicyRole.Arn
       Code:
         ZipFile: |
@@ -684,7 +867,7 @@ Resources:
     DependsOn: [EventsRotation, MetricsRotation]
     Properties:
       ServiceToken: !GetAtt KiroPolicyFunction.Arn
-      ServiceTimeout: 600
+      ServiceTimeout: 660
       EventsSecretArn: !Ref EventsSecret
       MetricsSecretArn: !Ref MetricsSecret
       PolicyId: !Ref KiroPolicyId
@@ -756,9 +939,22 @@ def dashboard_text():
             + ",\n  ".join(lines) + "\n]}")
 
 
+def compact(code):
+    """Smaller inline code (CloudFormation's 51,200-byte inline template limit): one space per indent level,
+    no blank or comment-only lines. The readable source is in this file and in terraform/generated/."""
+    out = []
+    for line in code.splitlines():
+        s = line.lstrip(" ")
+        if not s or s.startswith("#"):
+            continue
+        n = len(line) - len(s)
+        out.append(" " * (n // 4 if n % 4 == 0 else n) + s)
+    return "\n".join(out)
+
+
 def template():
     t = TEMPLATE
-    for k, v in {"@@KEY_LAMBDA@@": indent(KEY_LAMBDA, 10), "@@KIRO_LAMBDA@@": indent(KIRO_LAMBDA, 10),
+    for k, v in {"@@KEY_LAMBDA@@": indent(compact(KEY_LAMBDA), 10), "@@KIRO_LAMBDA@@": indent(KIRO_LAMBDA, 10),
                  "@@DASHBOARD@@": indent(dashboard_text(), 10),
                  "@@ROTATE_EVERY_DAYS@@": str(ROTATE_EVERY_DAYS),
                  "@@KEY_LIFETIME_DAYS@@": str(KEY_LIFETIME_DAYS)}.items():
@@ -769,10 +965,35 @@ def template():
                  "      Name: !Sub [%s, {D: !Ref Dashboard}]\n"
                  "      LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]\n"
                  "      QueryString: %s" % (i + 1, json.dumps("${D}/" + name), json.dumps("\n| ".join(lines))))
-    return t.replace("@@QUERIES@@", "\n".join(q) + "\n")
+    t = t.replace("@@QUERIES@@", "\n".join(q) + "\n")
+    # Section dividers are for this source only; dropping them keeps the template under the inline limit.
+    return "".join(l for l in t.splitlines(True) if not l.lstrip().startswith("# ----"))
+
+
+GENERATED = "terraform/generated"
+
+
+def terraform_files():
+    """The files the Terraform module reads: the same Lambda code and dashboard as the CloudFormation template."""
+    q = [{"name": n, "query": "\n| ".join(lines)} for n, lines in QUERIES]
+    return {
+        "key_function.py": KEY_LAMBDA + "\n",
+        "kiro_policy_function.py": KIRO_LAMBDA + "\n",
+        "dashboard.json.tftpl": json.dumps(dashboard("${region}", "${log_group}"), ensure_ascii=False, indent=1) + "\n",
+        "queries.json": json.dumps(q, ensure_ascii=False, indent=1) + "\n",
+        "settings.json": json.dumps({"rotate_every_days": ROTATE_EVERY_DAYS, "key_lifetime_days": KEY_LIFETIME_DAYS}) + "\n",
+    }
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "terraform":
+        import os
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), GENERATED)
+        os.makedirs(root, exist_ok=True)
+        for name, body in terraform_files().items():
+            with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        sys.exit(0)
     if len(sys.argv) == 2 and sys.argv[1] == "template":
         sys.stdout.write(template())
     elif len(sys.argv) == 4 and sys.argv[1] == "dashboard":
