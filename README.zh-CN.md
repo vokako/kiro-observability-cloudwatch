@@ -182,6 +182,13 @@ settings:
 - **Daily credits by plan** 用每日指标显示同样的拆分。
 - 导出数据中没有共享池余额、购买记录和 seat 数。这些信息在 Kiro 控制台的 **Pool and Access Management** 和看板的 **Credit sharing** 页里。
 
+已在 us-east-1 的两种 profile 上测试：
+
+| Profile | 测试内容 |
+|---|---|
+| 订阅模式（`POWER`、`PRO_MAX`、`PRO` 用户） | 从第一版升级堆栈；策略保持不变；30 个图表都有数据 |
+| Credit pooling | CloudFormation 创建和删除；Terraform apply、再次 plan 无变化、destroy；策略中只改了 7 个设置 |
+
 ## 验证
 
 1. 在 Kiro IDE 或 CLI 里发一次请求。
@@ -195,6 +202,14 @@ settings:
    请到 CloudWatch → **Query Studio** → **PromQL** 查询，例如 `{"kiro.daily.credits"}`。带点号的指标名必须加引号放进花括号。
 
 Kiro 发送失败时不会通知你，也不会补发导出打开之前的数据。要看更早的用量，请打开 CSV 日报。
+
+想一次检查所有图表，可以运行只读的检查脚本。它对每个图表用你的数据跑一遍查询，逐个输出 OK、EMPTY 或 ERROR，
+最后列出数据里有哪些档位（订阅档位、`POOLING`，以及额度 `999999`）：
+
+```bash
+pip install boto3
+python3 scripts/verify_dashboard.py --region us-east-1 --days 30
+```
 
 ## 看板
 

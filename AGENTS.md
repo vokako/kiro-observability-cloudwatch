@@ -145,8 +145,14 @@ own terminal, with the backend they use for state. Ask them to paste the `terraf
    | stats count(*) by attributes.kiro.model.name
    ```
    Records arrive within seconds of the request, after the policy reaches the profile (up to about five minutes).
-3. Open the dashboard. Daily metrics appear after the next 00:30 UTC.
-4. For credit pooling profiles, `attributes.kiro.subscription.tier` reads `POOLING`, and a usage limit of `999999`
+3. Run the read-only checker and show the user its output. Every widget should read OK or EMPTY, never ERROR.
+   EMPTY is expected for daily-metric widgets until the first 00:30 UTC export, and for tool widgets until a
+   tool has run.
+   ```bash
+   python3 scripts/verify_dashboard.py --region $AWS_REGION --days 30
+   ```
+4. Open the dashboard. Daily metrics appear after the next 00:30 UTC.
+5. For credit pooling profiles, `attributes.kiro.subscription.tier` reads `POOLING`, and a usage limit of `999999`
    means the user draws on the shared pool. Pool balance and purchases stay in the Kiro console.
 
 ## 6. Remove

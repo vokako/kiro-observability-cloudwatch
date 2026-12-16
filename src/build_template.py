@@ -167,18 +167,20 @@ def dashboard(region="${AWS::Region}", lg="${LogGroupResolved}"):
     return {"start": "-P30D", "periodOverride": "inherit", "widgets": w}
 
 
+# Saved queries become Query1, Query2, ... in the template. Only append: a query that moves to another number makes
+# CloudFormation create the new one before it deletes the old one, and the duplicate name fails the update.
 QUERIES = [
     ("Credits by user", [M, "stats sum(attributes.kiro.credits.used) as credits, count(*) as requests by attributes.kiro.user.email",
                          "sort credits desc"]),
     ("Credits by model", [M, "stats sum(attributes.kiro.credits.used) as credits by attributes.kiro.model.name"]),
-    ("Credits by plan", BY_PLAN),
-    ("Users near their limit", NEAR_LIMIT),
     ("Top sessions", [M, "stats sum(attributes.kiro.credits.used) as credits, count(*) as requests "
                          "by attributes.kiro.root_conversation_id, attributes.kiro.user.email", "sort credits desc", "limit 20"]),
     ("Tool calls by outcome", [T, "stats count(*) as calls by attributes.kiro.tool.name, attributes.kiro.tool.outcome",
                                "sort calls desc"]),
     ("Latest events", ["fields @timestamp, eventName, attributes.kiro.user.email, attributes.kiro.model.name, "
                        "attributes.kiro.credits.used", "sort @timestamp desc", "limit 50"]),
+    ("Credits by plan", BY_PLAN),
+    ("Users near their limit", NEAR_LIMIT),
 ]
 
 # ------------------------------------------------------------------- Lambda: API keys + rotation

@@ -200,6 +200,13 @@ policy the same way. What changes is the data, and the dashboard reads it as fol
 - The exports carry no pool balance, purchases or seat count. Those are in the Kiro console under
   **Pool and Access Management** and on the **Credit sharing** tab of the dashboard.
 
+Tested in us-east-1 on both kinds of profile:
+
+| Profile | What was tested |
+|---|---|
+| Subscription (`POWER`, `PRO_MAX`, `PRO` users) | Upgrade of a stack from the first release; policy left unchanged; all 30 widgets return data |
+| Credit pooling | CloudFormation create and delete; Terraform apply, plan with no changes, destroy; only the seven settings changed in the policy |
+
 ## Verify
 
 1. Send one request from Kiro IDE or CLI.
@@ -212,6 +219,14 @@ policy the same way. What changes is the data, and the dashboard reads it as fol
 3. Daily metrics arrive after the next 00:30 UTC (02:00 UTC before 2026-11-26). They do not appear under
    *All metrics*; use CloudWatch → **Query Studio** → **PromQL**, for example `{"kiro.daily.credits"}`.
    Metric names with dots must be quoted inside the braces.
+
+To check every widget at once, run the read-only checker. It runs each widget's query against your data and
+prints OK, EMPTY or ERROR per widget, then the plans it found (subscription tiers, `POOLING`, and limit `999999`):
+
+```bash
+pip install boto3
+python3 scripts/verify_dashboard.py --region us-east-1 --days 30
+```
 
 Kiro does not notify you when a delivery fails, and it does not send activity from before the export was turned on.
 For earlier usage, turn on the CSV report.
@@ -305,6 +320,7 @@ Logs Insights queries run by the dashboard, and two small Lambda functions.
 | `KiroPolicy` fails: "unpublished draft changes" | Someone left a draft in Controls | Publish or discard it, or set `AllowExistingDraft=true` |
 | "No Controls policy is assigned" | New profile with no policy yet | Create and assign one in Controls, or set `ConfigureKiroPolicy=false` |
 | "secret ... is scheduled for deletion" | A secret of that name was deleted with a recovery window, and the window has not ended | Run the `restore-secret` or `delete-secret --force-delete-without-recovery` command that `deploy.sh` prints |
+| Update fails: "A query with this name ... already exists" | A template that renumbered the saved queries | Fixed: new saved queries are only appended. Run `deploy.sh` again with the current template |
 | "the policy kept changing while it was being updated" | Someone saved the draft four times during the update | Run the deployment again |
 | `KiroPolicy` fails: "N policies assigned to a profile" | More than one profile | Set `KiroPolicyId` or `KiroProfileId` |
 | `KiroPolicy` fails: validate error on a `when` rule | Policy uses user or group conditions | Set `KiroIdentityStoreId` and `KiroProfileId` |
