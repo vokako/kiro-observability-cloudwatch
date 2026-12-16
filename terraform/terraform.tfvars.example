@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars and change what you need. Every value here is the default.
+# name_prefix            = "kiro-otel"
+# dashboard_name         = ""                  # "" = Kiro-Usage-<Region>
+# create_log_group       = true                # false = use an existing log group
+# log_group_name         = "/kiro/otel-events"
+# log_stream_name        = "events"
+# retention_in_days      = 30
+# configure_kiro_policy  = true
+# kiro_policy_id         = ""                  # "" = the one policy assigned to a Kiro profile
+# kiro_profile_id        = ""
+# kiro_identity_store_id = ""
+# kiro_on_delete         = "disable"
+# allow_existing_draft   = false

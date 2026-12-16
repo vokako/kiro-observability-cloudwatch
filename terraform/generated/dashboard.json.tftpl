@@ -1,0 +1,546 @@
+{
+ "start": "-P30D",
+ "periodOverride": "inherit",
+ "widgets": [
+  {
+   "type": "text",
+   "x": 0,
+   "y": 0,
+   "width": 24,
+   "height": 3,
+   "properties": {
+    "markdown": "# Kiro usage\n**Top: real-time events** from log group `${log_group}`. They arrive seconds after each request, and the totals follow the dashboard time range. **Bottom: daily metrics** `kiro.daily.*`, one point per user per day, sent at 00:30 UTC for the previous day. Both start on the day the export was turned on; for earlier usage, use the CSV report in Amazon S3.\n\n**Plans:** `POOLING` = credit pooling; `PRO`, `PRO_PLUS`, `PRO_MAX`, `POWER` = subscriptions. Usage limit `999999` = shared-pool user with no own limit. Pool balance: Kiro console, Pool and Access Management."
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 3,
+   "width": 24,
+   "height": 3,
+   "properties": {
+    "region": "${region}",
+    "title": "Totals (selected time range)",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage_credits, count(*) as requests, count_distinct(attributes.kiro.user.id) as active_users, count_distinct(attributes.kiro.root_conversation_id) as sessions, sum(attributes.kiro.tool_call_count) as tool_calls_requested"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 6,
+   "width": 12,
+   "height": 7,
+   "properties": {
+    "region": "${region}",
+    "title": "Usage by user",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, count(*) as requests, count_distinct(attributes.kiro.root_conversation_id) as sessions, max(attributes.kiro.usage.limit) as usage_limit by attributes.kiro.user.email, attributes.kiro.subscription.tier\n| sort credits desc\n| limit 100"
+   }
+  },
+  {
+   "type": "log",
+   "x": 12,
+   "y": 6,
+   "width": 12,
+   "height": 7,
+   "properties": {
+    "region": "${region}",
+    "title": "Credits per day by user",
+    "view": "timeSeries",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits by bin(1d), attributes.kiro.user.email"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 13,
+   "width": 7,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Credits by plan",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, count_distinct(attributes.kiro.user.id) as users, count(*) as requests by attributes.kiro.subscription.tier\n| sort credits desc"
+   }
+  },
+  {
+   "type": "log",
+   "x": 7,
+   "y": 13,
+   "width": 10,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Users at 80% of their own limit or more (set the range to this month)",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, max(attributes.kiro.usage.limit) as usage_limit, sum(attributes.kiro.credits.used) * 100 / max(attributes.kiro.usage.limit) as pct_of_limit by attributes.kiro.user.email, attributes.kiro.subscription.tier\n| filter usage_limit < 999999 and pct_of_limit >= 80\n| sort pct_of_limit desc\n| limit 100"
+   }
+  },
+  {
+   "type": "log",
+   "x": 17,
+   "y": 13,
+   "width": 7,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Credits and overage per day",
+    "view": "timeSeries",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage by bin(1d)"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 19,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Credits by model",
+    "view": "pie",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits by attributes.kiro.model.name"
+   }
+  },
+  {
+   "type": "log",
+   "x": 8,
+   "y": 19,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Response time by model (ms)",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats count(*) as requests, pct(attributes.kiro.response.duration_ms, 50) as p50_ms, pct(attributes.kiro.response.duration_ms, 95) as p95_ms, sum(attributes.kiro.answer.cut_off) as cut_off by attributes.kiro.model.name\n| sort requests desc"
+   }
+  },
+  {
+   "type": "log",
+   "x": 16,
+   "y": 19,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Clients and versions",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats count(*) as requests, count_distinct(attributes.kiro.user.id) as users, sum(attributes.kiro.credits.used) as credits by attributes.kiro.client.type, attributes.kiro.client.version\n| sort requests desc"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 25,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Credits per hour",
+    "view": "timeSeries",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits by bin(1h)"
+   }
+  },
+  {
+   "type": "log",
+   "x": 12,
+   "y": 25,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Requests per hour by client",
+    "view": "timeSeries",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats count(*) as requests by bin(1h), attributes.kiro.client.type"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 31,
+   "width": 12,
+   "height": 7,
+   "properties": {
+    "region": "${region}",
+    "title": "Most expensive sessions",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, count(*) as requests, sum(attributes.kiro.tool_call_count) as tool_calls, min(@timestamp) as started by attributes.kiro.root_conversation_id, attributes.kiro.user.email\n| sort credits desc\n| limit 20"
+   }
+  },
+  {
+   "type": "log",
+   "x": 12,
+   "y": 31,
+   "width": 6,
+   "height": 7,
+   "properties": {
+    "region": "${region}",
+    "title": "Agent mode and sub-agents",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats count(*) as requests, sum(attributes.kiro.credits.used) as credits by attributes.kiro.agent_mode, attributes.kiro.request.subagent"
+   }
+  },
+  {
+   "type": "log",
+   "x": 18,
+   "y": 31,
+   "width": 6,
+   "height": 7,
+   "properties": {
+    "region": "${region}",
+    "title": "Sessions by number of requests",
+    "view": "bar",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| stats count(*) as requests by attributes.kiro.root_conversation_id\n| stats count(*) as sessions by ceil(requests / 10) * 10 as requests_bucket\n| sort requests_bucket asc"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 38,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Tool calls (reported by the client)",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.tool.call\"\n| stats count(*) as calls, avg(attributes.kiro.tool.duration_ms) as avg_ms by attributes.kiro.tool.name, attributes.kiro.tool.kind, attributes.kiro.tool.outcome\n| sort calls desc\n| limit 50"
+   }
+  },
+  {
+   "type": "log",
+   "x": 12,
+   "y": 38,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "MCP servers and errors",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.tool.call\"\n| filter attributes.kiro.tool.kind = 'MCP' or ispresent(attributes.kiro.error.type)\n| stats count(*) as calls by attributes.kiro.mcp.server, attributes.kiro.tool.outcome, attributes.kiro.error.type\n| sort calls desc"
+   }
+  },
+  {
+   "type": "log",
+   "x": 0,
+   "y": 44,
+   "width": 24,
+   "height": 6,
+   "properties": {
+    "region": "${region}",
+    "title": "Latest requests",
+    "view": "table",
+    "query": "SOURCE '${log_group}' | filter eventName = \"kiro.chat.message\"\n| fields @timestamp, attributes.kiro.user.email as user, attributes.kiro.model.name as model, attributes.kiro.client.type as client, attributes.kiro.agent_mode as mode, attributes.kiro.subscription.tier as plan, attributes.kiro.credits.used as credits, attributes.kiro.response.duration_ms as ms, attributes.kiro.tool_call_count as tools\n| sort @timestamp desc\n| limit 100"
+   }
+  },
+  {
+   "type": "text",
+   "x": 0,
+   "y": 50,
+   "width": 24,
+   "height": 1,
+   "properties": {
+    "markdown": "## Daily metrics (PromQL)\nEach point is one day's total, the same data as the CSV report."
+   }
+  },
+  {
+   "type": "chart",
+   "x": 0,
+   "y": 51,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "view": "number",
+    "title": "Credits, latest day",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum(sum_over_time({\"kiro.daily.credits\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 4,
+   "y": 51,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "view": "number",
+    "title": "Overage credits, latest day",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum(sum_over_time({\"kiro.daily.overage_credits\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 8,
+   "y": 51,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "view": "number",
+    "title": "Messages, latest day",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum(sum_over_time({\"kiro.daily.messages\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 12,
+   "y": 51,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "view": "number",
+    "title": "Conversations, latest day",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum(sum_over_time({\"kiro.daily.conversations\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 16,
+   "y": 51,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "view": "number",
+    "title": "Active users, latest day",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "count(sum by (\"kiro.user.id\") (sum_over_time({\"kiro.daily.credits\"}[1d])))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 20,
+   "y": 51,
+   "width": 4,
+   "height": 4,
+   "properties": {
+    "view": "number",
+    "title": "Requests with tools, latest day",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum(sum_over_time({\"kiro.daily.requests_with_tools\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 0,
+   "y": 55,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "view": "column",
+    "title": "Daily credits by user",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum by (\"kiro.user.email\") (sum_over_time({\"kiro.daily.credits\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 12,
+   "y": 55,
+   "width": 12,
+   "height": 6,
+   "properties": {
+    "view": "column",
+    "title": "Daily credits by model",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum by (\"kiro.model.name\") (sum_over_time({\"kiro.daily.model_credits\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 0,
+   "y": 61,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "view": "column",
+    "title": "Daily credits by plan",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum by (\"kiro.subscription.tier\") (sum_over_time({\"kiro.daily.credits\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 8,
+   "y": 61,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "view": "column",
+    "title": "Daily messages by client",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "sum by (\"kiro.client.type\") (sum_over_time({\"kiro.daily.messages\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 16,
+   "y": 61,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "view": "line",
+    "title": "Average response time by user (ms)",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "avg by (\"kiro.user.email\") (avg_over_time({\"kiro.daily.avg_response_ms\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 0,
+   "y": 67,
+   "width": 8,
+   "height": 6,
+   "properties": {
+    "view": "column",
+    "title": "Client versions in use (users)",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "count by (\"kiro.client.version\") (max_over_time({\"kiro.daily.client_version_seen\"}[1d]))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "chart",
+   "x": 8,
+   "y": 67,
+   "width": 16,
+   "height": 6,
+   "properties": {
+    "view": "column",
+    "title": "Top 10 tools per day (requested by the model)",
+    "region": "${region}",
+    "data": {
+     "queries": [
+      {
+       "id": "a",
+       "type": "cloudwatch-metrics",
+       "language": "PromQL",
+       "query": "topk(10, sum by (\"kiro.tool.name\") (sum_over_time({\"kiro.daily.tool_calls\"}[1d])))",
+       "step": 86400
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
