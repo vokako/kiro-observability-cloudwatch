@@ -474,12 +474,20 @@ def apply1(p,kv,publish,guard):
  if dr:a["ifMatch"]=dr["eTag"]
  et=em("PutEnterpriseManagementResourceFiles",**a)["eTag"];x={}
  if p.get("IdentityStoreId"):x["idcConfig"]={"identityStoreId":p["IdentityStoreId"],"region":R,"profileArn":p["ProfileArn"]}
- v=em("ValidateEnterpriseManagementResource",target={"byResource":rid},**x)
- if not v.get("isValid") or not publish:
-  if not dirty:em("DeleteEnterpriseManagementResourceDraft",resourceId=rid,ifMatch=et)
-  if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
-  return rid,"validated"
- return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
+ def drop():  # discard the draft this function opened, so a failed run leaves the policy as it found it
+  if not dirty:
+   try:em("DeleteEnterpriseManagementResourceDraft",resourceId=rid,ifMatch=et)
+   except Exception as e:print("could not discard the draft:",e)
+ try:
+  v=em("ValidateEnterpriseManagementResource",target={"byResource":rid},**x)
+  if not v.get("isValid") or not publish:
+   drop()
+   if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
+   return rid,"validated"
+  return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
+ except Conflict:raise
+ except Exception:
+  drop();raise
 def apply(p,kv,publish=True,guard=None):
  for i in range(4):
   try:return apply1(p,kv,publish,guard)
@@ -845,6 +853,10 @@ Resources:
                   - q:ValidateEnterpriseManagementResource
                   - q:DeleteEnterpriseManagementResourceDraft
                   - q:PublishEnterpriseManagementResource
+                  # Kiro fills billing-enforced settings (overages, credit pool limits) into the policy file it
+                  # returns, so reading the file of a credit-pooling profile also needs this read action.
+                  - user-subscriptions:ListUsageLimits
+                  - sso:DescribeInstance      # Publish checks the profile's IAM Identity Center instance
                 Resource: "*"
               - Effect: Allow
                 Action: secretsmanager:DescribeSecret
@@ -966,8 +978,9 @@ def template():
                  "      LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]\n"
                  "      QueryString: %s" % (i + 1, json.dumps("${D}/" + name), json.dumps("\n| ".join(lines))))
     t = t.replace("@@QUERIES@@", "\n".join(q) + "\n")
-    # Section dividers are for this source only; dropping them keeps the template under the inline limit.
-    return "".join(l for l in t.splitlines(True) if not l.lstrip().startswith("# ----"))
+    # Comments are for this source only; dropping comment-only lines (YAML and inline Python alike) keeps the
+    # template under CloudFormation's inline limit.
+    return "".join(l for l in t.splitlines(True) if not l.lstrip().startswith("#"))
 
 
 GENERATED = "terraform/generated"

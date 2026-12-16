@@ -260,6 +260,14 @@ Kiro 每次发送都会重新读密钥，不做缓存。想马上轮换：
 - Kiro 策略函数的角色按操作限权，资源是 `*`：IAM 目前不接受 Kiro Enterprise Management 预览接口的资源 ARN。
 - 导出包含用户邮箱和 ID，请限制谁能读这个日志组和查询这些指标。
 
+## 给 AI agent 的部署说明
+
+让 AI agent（Kiro、Claude Code 等）帮忙部署时，请先让它读 [AGENTS.md](AGENTS.md)。它会先和用户确认用 CloudFormation 还是 Terraform、
+自动部署还是手动部署，再向用户说明部署流程，每一步改动前都先征得同意。
+
+策略函数的角色除了 Enterprise Management 的操作，还有 `user-subscriptions:ListUsageLimits` 和 `sso:DescribeInstance`。
+前者用于读取 credit pooling profile 的策略文件，后者用于发布策略。缺少它们时，读取会报 AccessDenied，发布会报 ValidationException。
+
 ## 费用
 
 你需要支付：Secrets Manager 和 KMS 请求费（Kiro 每次发送都读一次密钥，繁忙时大约每 5 秒两次）、CloudWatch Logs 写入和存储、

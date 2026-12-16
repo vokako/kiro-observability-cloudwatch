@@ -119,6 +119,8 @@ resource "aws_secretsmanager_secret" "events" {
   kms_key_id              = aws_kms_key.export.arn
   recovery_window_in_days = 0 # so the same name can be used again right after a destroy
   tags                    = var.tags
+  # The key function tags the secret with the API key IDs it rotates; those tags are not drift.
+  lifecycle { ignore_changes = [tags, tags_all] }
 }
 
 resource "aws_secretsmanager_secret" "metrics" {
@@ -127,6 +129,8 @@ resource "aws_secretsmanager_secret" "metrics" {
   kms_key_id              = aws_kms_key.export.arn
   recovery_window_in_days = 0
   tags                    = var.tags
+  # The key function tags the secret with the API key IDs it rotates; those tags are not drift.
+  lifecycle { ignore_changes = [tags, tags_all] }
 }
 
 resource "aws_secretsmanager_secret_version" "events" {
@@ -325,7 +329,12 @@ resource "aws_iam_role_policy" "kiro_policy" {
         Action = ["q:ListEnterpriseManagementResources", "q:GetEnterpriseManagementResource",
           "q:ListEnterpriseManagementResourceFiles", "q:GetEnterpriseManagementResourceFile",
           "q:PutEnterpriseManagementResourceFiles", "q:ValidateEnterpriseManagementResource",
-        "q:DeleteEnterpriseManagementResourceDraft", "q:PublishEnterpriseManagementResource"]
+          "q:DeleteEnterpriseManagementResourceDraft", "q:PublishEnterpriseManagementResource",
+          # Kiro fills billing-enforced settings (overages, credit pool limits) into the policy file it
+          # returns, so reading the file of a credit-pooling profile also needs this read action.
+          "user-subscriptions:ListUsageLimits",
+          # Publish checks the profile's IAM Identity Center instance.
+        "sso:DescribeInstance"]
         Resource = "*"
       },
       {

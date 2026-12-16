@@ -281,8 +281,16 @@ Kiro reads the secret on every delivery and does not cache it. Rotate on demand 
 - The logs key can write only to the one log group. The metrics key can write any metric in the account
   (`cloudwatch:PutMetricData` has no resource scope).
 - The Kiro policy function's role is scoped by action with `Resource: "*"`: IAM does not accept resource ARNs for
-  the Kiro Enterprise Management preview actions yet.
+  the Kiro Enterprise Management preview actions yet. It also has `user-subscriptions:ListUsageLimits`, because
+  Kiro fills billing settings (overages, credit pool limits) into the policy file it returns, and
+  `sso:DescribeInstance`, because publishing checks the profile's IAM Identity Center instance. Without them,
+  reading the file fails with AccessDenied and publishing fails with a ValidationException.
 - The exports include user emails and IDs. Limit who can read the log group and query the metrics.
+
+## Deploying with an AI agent
+
+Ask the agent to read [AGENTS.md](AGENTS.md) first. It agrees with the user on CloudFormation or Terraform and on
+automatic or manual deployment, explains the flow, and asks before each change.
 
 ## Cost
 

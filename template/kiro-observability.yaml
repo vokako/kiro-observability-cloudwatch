@@ -126,8 +126,6 @@ Resources:
       LogGroupName: !Ref LogGroup
       LogStreamName: !Ref LogStreamName
 
-  # No UserName: IAM names are global, and CloudFormation-generated names let the stack run in
-  # several Regions of the same account (one per Kiro profile).
   LogsUser:
     Type: AWS::IAM::User
     Properties:
@@ -432,7 +430,6 @@ Resources:
     Properties:
       ServiceToken: !GetAtt KeyFunction.Arn
       ServiceTimeout: 300
-  # Bearer token authentication and the stream, also for an existing log group. Idempotent.
   LogGroupSetup:
     Type: Custom::LogGroupSetup
     Properties:
@@ -474,8 +471,6 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              # IAM rejects resource ARNs for these preview actions ("failed legacy parsing"),
-              # so access is limited by the action list instead.
               - Effect: Allow
                 Action:
                   - q:ListEnterpriseManagementResources
@@ -486,6 +481,8 @@ Resources:
                   - q:ValidateEnterpriseManagementResource
                   - q:DeleteEnterpriseManagementResourceDraft
                   - q:PublishEnterpriseManagementResource
+                  - user-subscriptions:ListUsageLimits
+                  - sso:DescribeInstance      # Publish checks the profile's IAM Identity Center instance
                 Resource: "*"
               - Effect: Allow
                 Action: secretsmanager:DescribeSecret
@@ -573,12 +570,20 @@ Resources:
            if dr:a["ifMatch"]=dr["eTag"]
            et=em("PutEnterpriseManagementResourceFiles",**a)["eTag"];x={}
            if p.get("IdentityStoreId"):x["idcConfig"]={"identityStoreId":p["IdentityStoreId"],"region":R,"profileArn":p["ProfileArn"]}
-           v=em("ValidateEnterpriseManagementResource",target={"byResource":rid},**x)
-           if not v.get("isValid") or not publish:
-            if not dirty:em("DeleteEnterpriseManagementResourceDraft",resourceId=rid,ifMatch=et)
-            if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
-            return rid,"validated"
-           return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
+           def drop():  # discard the draft this function opened, so a failed run leaves the policy as it found it
+            if not dirty:
+             try:em("DeleteEnterpriseManagementResourceDraft",resourceId=rid,ifMatch=et)
+             except Exception as e:print("could not discard the draft:",e)
+           try:
+            v=em("ValidateEnterpriseManagementResource",target={"byResource":rid},**x)
+            if not v.get("isValid") or not publish:
+             drop()
+             if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
+             return rid,"validated"
+            return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
+           except Conflict:raise
+           except Exception:
+            drop();raise
           def apply(p,kv,publish=True,guard=None):
            for i in range(4):
             try:return apply1(p,kv,publish,guard)

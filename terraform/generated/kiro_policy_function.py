@@ -70,12 +70,20 @@ def apply1(p,kv,publish,guard):
  if dr:a["ifMatch"]=dr["eTag"]
  et=em("PutEnterpriseManagementResourceFiles",**a)["eTag"];x={}
  if p.get("IdentityStoreId"):x["idcConfig"]={"identityStoreId":p["IdentityStoreId"],"region":R,"profileArn":p["ProfileArn"]}
- v=em("ValidateEnterpriseManagementResource",target={"byResource":rid},**x)
- if not v.get("isValid") or not publish:
-  if not dirty:em("DeleteEnterpriseManagementResourceDraft",resourceId=rid,ifMatch=et)
-  if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
-  return rid,"validated"
- return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
+ def drop():  # discard the draft this function opened, so a failed run leaves the policy as it found it
+  if not dirty:
+   try:em("DeleteEnterpriseManagementResourceDraft",resourceId=rid,ifMatch=et)
+   except Exception as e:print("could not discard the draft:",e)
+ try:
+  v=em("ValidateEnterpriseManagementResource",target={"byResource":rid},**x)
+  if not v.get("isValid") or not publish:
+   drop()
+   if not v.get("isValid"):raise Exception("validate failed: "+json.dumps(v.get("diagnostics",[])[:3]))
+   return rid,"validated"
+  return rid,str(em("PublishEnterpriseManagementResource",resourceId=rid,ifMatch=et,**x)["revision"])
+ except Conflict:raise
+ except Exception:
+  drop();raise
 def apply(p,kv,publish=True,guard=None):
  for i in range(4):
   try:return apply1(p,kv,publish,guard)
