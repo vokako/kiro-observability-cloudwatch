@@ -80,6 +80,11 @@ class TemplateTest(unittest.TestCase):
         compile(build_template.KEY_LAMBDA, "key", "exec")
         compile(build_template.KIRO_LAMBDA, "kiro", "exec")
 
+    def test_saved_query_numbers_are_stable(self):
+        # Query1..Query5 existed in the first release; their numbers must not move (see QUERIES).
+        first = ["Credits by user", "Credits by model", "Top sessions", "Tool calls by outcome", "Latest events"]
+        self.assertEqual([n for n, _ in build_template.QUERIES[:5]], first)
+
     def test_dashboard_layout(self):
         cells = set()
         for w in build_template.dashboard()["widgets"]:

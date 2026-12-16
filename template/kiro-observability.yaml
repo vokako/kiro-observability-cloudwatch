@@ -694,33 +694,33 @@ Resources:
   Query3:
     Type: AWS::Logs::QueryDefinition
     Properties:
-      Name: !Sub ["${D}/Credits by plan", {D: !Ref Dashboard}]
-      LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
-      QueryString: "filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, count_distinct(attributes.kiro.user.id) as users, count(*) as requests by attributes.kiro.subscription.tier\n| sort credits desc"
-  Query4:
-    Type: AWS::Logs::QueryDefinition
-    Properties:
-      Name: !Sub ["${D}/Users near their limit", {D: !Ref Dashboard}]
-      LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
-      QueryString: "filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, max(attributes.kiro.usage.limit) as usage_limit, sum(attributes.kiro.credits.used) * 100 / max(attributes.kiro.usage.limit) as pct_of_limit by attributes.kiro.user.email, attributes.kiro.subscription.tier\n| filter usage_limit < 999999 and pct_of_limit >= 80\n| sort pct_of_limit desc\n| limit 100"
-  Query5:
-    Type: AWS::Logs::QueryDefinition
-    Properties:
       Name: !Sub ["${D}/Top sessions", {D: !Ref Dashboard}]
       LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
       QueryString: "filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, count(*) as requests by attributes.kiro.root_conversation_id, attributes.kiro.user.email\n| sort credits desc\n| limit 20"
-  Query6:
+  Query4:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ["${D}/Tool calls by outcome", {D: !Ref Dashboard}]
       LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
       QueryString: "filter eventName = \"kiro.tool.call\"\n| stats count(*) as calls by attributes.kiro.tool.name, attributes.kiro.tool.outcome\n| sort calls desc"
-  Query7:
+  Query5:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ["${D}/Latest events", {D: !Ref Dashboard}]
       LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
       QueryString: "fields @timestamp, eventName, attributes.kiro.user.email, attributes.kiro.model.name, attributes.kiro.credits.used\n| sort @timestamp desc\n| limit 50"
+  Query6:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub ["${D}/Credits by plan", {D: !Ref Dashboard}]
+      LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
+      QueryString: "filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, sum(attributes.kiro.credits.overage) as overage, count_distinct(attributes.kiro.user.id) as users, count(*) as requests by attributes.kiro.subscription.tier\n| sort credits desc"
+  Query7:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub ["${D}/Users near their limit", {D: !Ref Dashboard}]
+      LogGroupNames: [!If [MakeLogGroup, !Ref LogGroup, !Ref LogGroupName]]
+      QueryString: "filter eventName = \"kiro.chat.message\"\n| stats sum(attributes.kiro.credits.used) as credits, max(attributes.kiro.usage.limit) as usage_limit, sum(attributes.kiro.credits.used) * 100 / max(attributes.kiro.usage.limit) as pct_of_limit by attributes.kiro.user.email, attributes.kiro.subscription.tier\n| filter usage_limit < 999999 and pct_of_limit >= 80\n| sort pct_of_limit desc\n| limit 100"
 
 Outputs:
   DashboardUrl:
